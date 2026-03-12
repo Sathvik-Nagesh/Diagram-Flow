@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 // Use global mermaid from CDN to avoid dynamic import issues in this environment
 declare const mermaid: any;
-import { Download, Copy, RefreshCw, FileCode2, LayoutTemplate, Maximize2, Check, AlertCircle, Image as ImageIcon, ZoomIn, ZoomOut, Move, Upload, Sparkles, X } from 'lucide-react';
+import { Download, Copy, RefreshCw, FileCode2, LayoutTemplate, Maximize2, Check, AlertCircle, Image as ImageIcon, ZoomIn, ZoomOut, Move, Upload, Sparkles, X, AlignLeft, Shuffle, GitCommit } from 'lucide-react';
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch';
 import Editor from 'react-simple-code-editor';
 import Prism from 'prismjs';
@@ -10,7 +10,6 @@ import 'prismjs/components/prism-clike';
 import 'prismjs/components/prism-javascript';
 import 'prismjs/themes/prism.css';
 import JSZip from 'jszip';
-import { GoogleGenAI } from '@google/genai';
 
 const DEFAULT_CODE = `erDiagram
     ROOM ||--o{ USER : "contains"
@@ -137,17 +136,52 @@ const TEMPLATES = {
 };
 
 export default function App() {
-  const [code, setCode] = useState(DEFAULT_CODE);
+  const [code, setCode] = useState(() => localStorage.getItem('diagramCode') || DEFAULT_CODE);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
-  const [theme, setTheme] = useState('default');
-  const [activeTemplate, setActiveTemplate] = useState('ER Diagram');
+  const [theme, setTheme] = useState(() => localStorage.getItem('diagramTheme') || 'default');
+  const [activeTemplate, setActiveTemplate] = useState(() => localStorage.getItem('diagramTemplate') || 'ER Diagram');
   const [mermaidErrors, setMermaidErrors] = useState<{ line?: number, message: string, blockIndex?: number }[]>([]);
-  const [editingNode, setEditingNode] = useState<{ id: string, text: string, x: number, y: number } | null>(null);
+  const [editingNode, setEditingNode] = useState<{ id: string, text: string, x: number, y: number, rawId: string } | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [customPrimaryColor, setCustomPrimaryColor] = useState(() => localStorage.getItem('diagramPrimaryColor') || '#4f46e5');
+  const [customTextColor, setCustomTextColor] = useState(() => localStorage.getItem('diagramTextColor') || '#ffffff');
   const containerRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Helper function to extract the real mermaid ID from the SVG element
+  const extractMermaidId = (group: Element): string => {
+    if (!group.id) return Math.random().toString(36).substr(2, 9);
+    
+    // Flowchart nodes usually look like "flowchart-A-123" where A is the real ID
+    if (group.id.startsWith('flowchart-')) {
+      const parts = group.id.split('-');
+      if (parts.length > 2) return parts[1];
+    }
+    // Class diagrams
+    if (group.id.startsWith('classId-')) {
+      return group.id.replace('classId-', '');
+    }
+    // Fallback
+    return group.id;
+  };
+
+  // Persistent Storage
+  useEffect(() => {
+    localStorage.setItem('diagramCode', code);
+  }, [code]);
+  useEffect(() => {
+    localStorage.setItem('diagramTheme', theme);
+  }, [theme]);
+  useEffect(() => {
+    localStorage.setItem('diagramTemplate', activeTemplate);
+  }, [activeTemplate]);
+  useEffect(() => {
+    localStorage.setItem('diagramPrimaryColor', customPrimaryColor);
+  }, [customPrimaryColor]);
+  useEffect(() => {
+    localStorage.setItem('diagramTextColor', customTextColor);
+  }, [customTextColor]);
 
   // Define Mermaid language for Prism
   useEffect(() => {
@@ -162,12 +196,6 @@ export default function App() {
       'punctuation': /[(){}\[\]]/
     };
   }, []);
-
-  // AI Modal State
-  const [showAiModal, setShowAiModal] = useState(false);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [aiStatus, setAiStatus] = useState('');
-  const [aiGeneratedCode, setAiGeneratedCode] = useState('');
 
   // Initialize Mermaid once
   useEffect(() => {
@@ -184,11 +212,23 @@ export default function App() {
   // Re-initialize when theme changes
   useEffect(() => {
     if (typeof mermaid !== 'undefined') {
-      mermaid.initialize({
+      const config: any = {
         theme: theme as any,
-      });
+      };
+      if (theme === 'base') {
+        config.themeVariables = {
+          primaryColor: customPrimaryColor,
+          primaryBorderColor: customPrimaryColor,
+          lineColor: customPrimaryColor,
+          tertiaryColor: '#fff',
+          primaryTextColor: customTextColor,
+          nodeTextColor: customTextColor,
+          textColor: customTextColor,
+        };
+      }
+      mermaid.initialize(config);
     }
-  }, [theme]);
+  }, [theme, customPrimaryColor, customTextColor]);
 
   const renderDiagram = useCallback(async (inputCode: string) => {
     try {
@@ -317,26 +357,30 @@ export default function App() {
   const handleSvgClick = useCallback((e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
 
-    // Find the closest group that might represent an editable node
-    const group = target.closest('.node, .actor, .entityBox, .entityLabel, g[id^="classId"], .stateGroup, .nodeLabel');
+    // Use a broad selector for anything that looks like an interactive node
+    let group = target.closest('.node, .actor, .entityBox, .entityLabel, g[id^="classId"], .stateGroup, .nodeLabel, g.class, g[id^="flowchart-"], .label');
+    let text = '';
 
     if (group) {
-      // Try to find text in various ways (text content, tspan, or nested divs in foreignObject)
-      const textElement = group.querySelector('text, .label, div, span, tspan');
-      if (textElement) {
-        const text = textElement.textContent?.trim() || '';
-        if (!text) return;
+      // Prioritize explicit text container classes, falling back to innerHTML's raw text
+      const textNode = group.querySelector('foreignObject div, .nodeLabel, .label, text, tspan') || group;
+      text = textNode.textContent?.trim() || group.textContent?.trim() || '';
+    } else if (target.tagName.toLowerCase() === 'text' || target.tagName.toLowerCase() === 'tspan') {
+      // If clicked absolutely on the text itself
+      text = target.textContent?.trim() || '';
+      group = target;
+    }
 
-        // Use client coordinates for fixed positioning
+    if (text && group) {
         setEditingNode({
           id: group.id || Math.random().toString(36).substr(2, 9),
+          rawId: extractMermaidId(group),
           text: text,
           x: e.clientX,
           y: e.clientY
         });
         setEditValue(text);
         e.stopPropagation();
-      }
     } else if (!target.closest('input, button')) {
       setEditingNode(null);
     }
@@ -389,7 +433,30 @@ export default function App() {
       renderDiagram(code);
     }, 500); // Debounce rendering
     return () => clearTimeout(timeoutId);
-  }, [code, renderDiagram]);
+  }, [code, renderDiagram, theme, customPrimaryColor, customTextColor]);
+
+  const highlightCode = (input: string) => {
+    // Determine if we should use mermaid or javascript highlighting
+    const isMarkdown = input.includes('```');
+    let html = '';
+    if (isMarkdown) {
+      html = Prism.highlight(input, Prism.languages.javascript, 'javascript');
+    } else {
+      html = Prism.highlight(input, Prism.languages.mermaid || Prism.languages.javascript, 'mermaid');
+    }
+
+    if (mermaidErrors.length > 0) {
+      const lines = html.split('\n');
+      mermaidErrors.forEach(err => {
+        if (err.line && err.line > 0 && err.line <= lines.length) {
+          lines[err.line - 1] = `<span class="bg-red-500/20 border-b border-red-500 inline-block w-full">${lines[err.line - 1]}</span>`;
+        }
+      });
+      html = lines.join('\n');
+    }
+
+    return html;
+  };
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
@@ -486,86 +553,60 @@ export default function App() {
     img.src = url;
   };
 
-  const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsAnalyzing(true);
-    setShowAiModal(true);
-    setAiGeneratedCode('');
-    setAiStatus('Reading ZIP file...');
-
-    try {
-      const zip = await JSZip.loadAsync(file);
-      const filesToAnalyze: { name: string, content: string }[] = [];
-
-      const validExtensions = ['.ts', '.tsx', '.js', '.jsx', '.py', '.java', '.go', '.rb', '.php', '.cs', '.sql', '.prisma', '.json'];
-
-      for (const [filename, zipEntry] of Object.entries(zip.files)) {
-        if (zipEntry.dir) continue;
-        if (filename.includes('node_modules/') || filename.includes('.git/') || filename.includes('dist/') || filename.includes('build/')) continue;
-
-        const ext = filename.substring(filename.lastIndexOf('.'));
-        if (validExtensions.includes(ext)) {
-          const content = await zipEntry.async('string');
-          filesToAnalyze.push({ name: filename, content });
-        }
+  const handleFormatCode = () => {
+    const lines = code.split('\n');
+    let indentLevel = 0;
+    const formatted = lines.map(line => {
+      let t = line.trim();
+      if (!t) return '';
+      // Decrease first if needed
+      if (t.startsWith('}') || t.startsWith('end')) {
+         indentLevel = Math.max(0, indentLevel - 1);
       }
-
-      setAiStatus(`Analyzing ${filesToAnalyze.length} files...`);
-
-      let promptText = "Analyze the following project files and generate a Mermaid.js diagram that best represents its architecture, data models, or flow. Prefer ER Diagrams for database-heavy apps, or Class/Flow diagrams for others. Return ONLY the valid Mermaid code inside a ```mermaid block.\n\n";
-
-      let totalLength = 0;
-      for (const f of filesToAnalyze) {
-        const fileText = `\n--- ${f.name} ---\n${f.content}\n`;
-        if (totalLength + fileText.length > 100000) {
-          promptText += `\n... (truncated due to size)\n`;
-          break;
-        }
-        promptText += fileText;
-        totalLength += fileText.length;
+      const currentIndent = '    '.repeat(indentLevel);
+      
+      // Increase indent for next lines
+      if (t.endsWith('{') || t === 'loop' || t === 'alt' || t === 'opt' || t === 'par' || t === 'rect' || t === 'subgraph' || !!t.match(/(?:^|\s)subgraph\b/)) {
+         indentLevel++;
       }
-
-      setAiStatus('Generating diagram with Gemini AI...');
-
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        throw new Error("GEMINI_API_KEY is not set.");
-      }
-
-      const ai = new GoogleGenAI({ apiKey });
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-pro-preview",
-        contents: promptText,
-      });
-
-      const text = response.text || '';
-      const match = text.match(/```(?:mermaid)?\n([\s\S]*?)```/);
-      const mermaidCode = match ? match[1].trim() : text.trim();
-
-      setAiGeneratedCode(mermaidCode);
-      setAiStatus('Review and edit the generated diagram:');
-    } catch (err: any) {
-      setAiStatus(`Error: ${err.message}`);
-    } finally {
-      setIsAnalyzing(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
+      return currentIndent + t;
+    }).filter((l, i, a) => !(l === '' && a[i-1] === '')).join('\n');
+    setCode(formatted);
   };
 
-  const applyAiCode = () => {
-    setCode(aiGeneratedCode);
-    setShowAiModal(false);
+  const handleChangeDirection = () => {
+    let newCode = code;
+    if (/(?:graph|flowchart)\s+(TD|TB)/.test(newCode)) {
+      newCode = newCode.replace(/(graph|flowchart)\s+(TD|TB)/g, '$1 LR');
+    } else if (/(?:graph|flowchart)\s+LR/.test(newCode)) {
+      newCode = newCode.replace(/(graph|flowchart)\s+LR/g, '$1 RL');
+    } else if (/(?:graph|flowchart)\s+RL/.test(newCode)) {
+      newCode = newCode.replace(/(graph|flowchart)\s+RL/g, '$1 BT');
+    } else if (/(?:graph|flowchart)\s+BT/.test(newCode)) {
+      newCode = newCode.replace(/(graph|flowchart)\s+BT/g, '$1 TD');
+    }
+    setCode(newCode);
   };
 
-  const highlightCode = (input: string) => {
-    // Determine if we should use mermaid or javascript highlighting
-    const isMarkdown = input.includes('```');
-    if (isMarkdown) {
-      return Prism.highlight(input, Prism.languages.javascript, 'javascript');
+  const handleShuffleLayout = () => {
+    const lines = code.split('\n');
+    const nodes: {line: string, index: number}[] = [];
+    // Grab declarative lines without nesting to shuffle 
+    lines.forEach((line, i) => {
+      const t = line.trim();
+      if (t.includes('-->') || t.includes('---') || t.includes('-.-') || t.includes('==>') || (t.includes('||--') || t.includes('}o--'))) {
+        nodes.push({line, index: i});
+      }
+    });
+
+    if (nodes.length > 1) {
+      const shuffled = [...nodes].sort(() => Math.random() - 0.5);
+      const newLines = [...lines];
+      for (let i = 0; i < nodes.length; i++) {
+        newLines[nodes[i].index] = shuffled[i].line;
+      }
+      setCode(newLines.join('\n'));
     }
-    return Prism.highlight(input, Prism.languages.mermaid || Prism.languages.javascript, 'mermaid');
   };
 
   return (
@@ -580,47 +621,53 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-3">
-          <input
-            type="file"
-            accept=".zip"
-            className="hidden"
-            ref={fileInputRef}
-            onChange={handleZipUpload}
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-2 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-          >
-            <Sparkles className="w-4 h-4" />
-            AI Generate from ZIP
-          </button>
-
-          <div className="h-6 w-px bg-neutral-200 mx-1"></div>
-
           <select
             value={activeTemplate}
             onChange={(e) => {
               setActiveTemplate(e.target.value);
               setCode(TEMPLATES[e.target.value as keyof typeof TEMPLATES]);
             }}
-            className="bg-neutral-100 border-none text-sm font-medium text-neutral-700 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
+            className="bg-neutral-100 border-none text-sm font-medium text-neutral-700 rounded-lg px-3 py-2 outline-none cursor-pointer"
           >
             {Object.keys(TEMPLATES).map(t => (
               <option key={t} value={t}>{t}</option>
             ))}
           </select>
 
-          <select
-            value={theme}
-            onChange={(e) => setTheme(e.target.value)}
-            className="bg-neutral-100 border-none text-sm font-medium text-neutral-700 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
-          >
-            <option value="default">Default Theme</option>
-            <option value="neutral">Neutral</option>
-            <option value="dark">Dark</option>
-            <option value="forest">Forest</option>
-            <option value="base">Base</option>
-          </select>
+          <div className="h-6 w-px bg-neutral-200 mx-1"></div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={theme}
+              onChange={(e) => setTheme(e.target.value)}
+              className="bg-neutral-100 border-none text-sm font-medium text-neutral-700 rounded-lg px-3 py-2 outline-none cursor-pointer"
+            >
+              <option value="default">Default Theme</option>
+              <option value="neutral">Neutral</option>
+              <option value="dark">Dark</option>
+              <option value="forest">Forest</option>
+              <option value="base">Custom Accent</option>
+            </select>
+            
+            {theme === 'base' && (
+              <div className="flex items-center gap-1 border border-neutral-200 bg-white rounded-lg p-[2px]">
+                <input
+                  type="color"
+                  title="Global Node Color"
+                  value={customPrimaryColor}
+                  onChange={(e) => setCustomPrimaryColor(e.target.value)}
+                  className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0 flex shrink-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-md"
+                />
+                <input
+                  type="color"
+                  title="Global Text Color"
+                  value={customTextColor}
+                  onChange={(e) => setCustomTextColor(e.target.value)}
+                  className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0 flex shrink-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-md"
+                />
+              </div>
+            )}
+          </div>
 
           <div className="h-6 w-px bg-neutral-200 mx-1"></div>
 
@@ -659,15 +706,45 @@ export default function App() {
           <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-100 bg-neutral-50/50">
             <div className="flex items-center gap-2 text-neutral-600">
               <FileCode2 className="w-4 h-4" />
-              <span className="text-sm font-medium">Mermaid Syntax</span>
+              <span className="text-sm font-medium">Mermaid Code</span>
             </div>
-            <button
-              onClick={handleCopy}
-              className="text-neutral-500 hover:text-neutral-700 transition-colors p-1.5 rounded-md hover:bg-neutral-200/50"
-              title="Copy code"
-            >
-              {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-            </button>
+            
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleFormatCode}
+                className="flex items-center gap-1 text-neutral-500 hover:text-indigo-600 hover:bg-neutral-200/50 transition-colors px-2 py-1.5 rounded-md text-xs font-medium"
+                title="Format Code"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+                Format
+              </button>
+              <div className="w-px h-4 bg-neutral-200 mx-1"></div>
+              <button
+                onClick={handleChangeDirection}
+                className="flex items-center gap-1 text-neutral-500 hover:text-indigo-600 hover:bg-neutral-200/50 transition-colors px-2 py-1.5 rounded-md text-xs font-medium"
+                title="Change Direction (TD -> LR -> RL -> BT)"
+              >
+                <GitCommit className="w-3.5 h-3.5" />
+                Direction
+              </button>
+              <div className="w-px h-4 bg-neutral-200 mx-1"></div>
+              <button
+                onClick={handleShuffleLayout}
+                className="flex items-center gap-1 text-neutral-500 hover:text-indigo-600 hover:bg-neutral-200/50 transition-colors px-2 py-1.5 rounded-md text-xs font-medium"
+                title="Shuffle/Rearrange Elements"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                Shuffle
+              </button>
+              <div className="w-px h-4 bg-neutral-200 mx-1"></div>
+              <button
+                onClick={handleCopy}
+                className="text-neutral-500 hover:text-neutral-700 transition-colors p-1.5 rounded-md hover:bg-neutral-200/50"
+                title="Copy code"
+              >
+                {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
           <div className="flex-1 overflow-auto bg-[#f5f2f0] relative flex flex-col">
             <div className="flex-1">
@@ -753,12 +830,23 @@ export default function App() {
                       <TransformComponent wrapperClass="!w-full !h-full" contentClass="!w-full !h-full flex items-start justify-center">
                         <div
                           ref={containerRef}
-                          onClick={handleSvgClick}
+                          onDoubleClick={handleSvgClick}
                           className="w-full h-full flex flex-col items-center justify-start p-12 overflow-visible"
                           dangerouslySetInnerHTML={{ __html: svg }}
                         />
                       </TransformComponent>
                     </div>
+
+                    {/* Minimap overlay */}
+                    {svg && (
+                      <div className="absolute bottom-4 right-4 w-48 h-32 bg-white rounded-lg shadow-lg border border-neutral-200 overflow-hidden pointer-events-none opacity-80 backdrop-blur">
+                        <div 
+                          className="w-full h-full flex items-center justify-center p-2"
+                          style={{ transform: 'scale(0.15)', transformOrigin: 'center' }}
+                          dangerouslySetInnerHTML={{ __html: svg }}
+                        />
+                      </div>
+                    )}
 
                     {/* Floating Editor */}
                     {editingNode && (
@@ -780,6 +868,29 @@ export default function App() {
                           }}
                           className="px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none min-w-[150px]"
                         />
+                        
+                        <div className="flex border-l border-neutral-200 pl-2 gap-2">
+                          <input
+                            type="color"
+                            title="Node Background Color"
+                            onChange={(e) => {
+                              const color = e.target.value;
+                              setCode(prev => prev + `\n  style ${editingNode.rawId} fill:${color},color:#ffffff`);
+                            }}
+                            className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0 flex shrink-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-md"
+                          />
+                          <input
+                            type="color"
+                            title="Node Font/Text Color"
+                            defaultValue="#000000"
+                            onChange={(e) => {
+                              const color = e.target.value;
+                              setCode(prev => prev + `\n  style ${editingNode.rawId} color:${color}`);
+                            }}
+                            className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0 flex shrink-0 [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch]:rounded-md"
+                          />
+                        </div>
+
                         <button
                           onClick={handleUpdateNodeText}
                           className="bg-indigo-600 text-white p-1.5 rounded-md hover:bg-indigo-700 transition-colors"
@@ -801,76 +912,6 @@ export default function App() {
           </div>
         </div>
       </main>
-
-      {/* AI Modal */}
-      {showAiModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-6">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between bg-neutral-50">
-              <div className="flex items-center gap-3">
-                <div className="bg-emerald-100 p-2 rounded-lg text-emerald-600">
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <h2 className="text-lg font-semibold text-neutral-900">AI Diagram Generator</h2>
-              </div>
-              <button
-                onClick={() => setShowAiModal(false)}
-                className="text-neutral-400 hover:text-neutral-600 transition-colors p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 flex-1 overflow-hidden flex flex-col gap-4">
-              <div className="flex items-center gap-3 text-sm font-medium text-neutral-700">
-                {isAnalyzing ? (
-                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
-                ) : (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                )}
-                {aiStatus}
-              </div>
-
-              {!isAnalyzing && aiGeneratedCode && (
-                <div className="flex-1 flex flex-col border border-neutral-200 rounded-xl overflow-hidden">
-                  <div className="bg-neutral-100 px-4 py-2 border-b border-neutral-200 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                    Human-in-the-loop: Review & Edit
-                  </div>
-                  <div className="flex-1 overflow-auto bg-[#f5f2f0]">
-                    <Editor
-                      value={aiGeneratedCode}
-                      onValueChange={code => setAiGeneratedCode(code)}
-                      highlight={highlightCode}
-                      padding={16}
-                      className="font-mono text-[13px] leading-relaxed text-neutral-800 min-h-full"
-                      style={{
-                        fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-neutral-200 bg-neutral-50 flex justify-end gap-3">
-              <button
-                onClick={() => setShowAiModal(false)}
-                className="px-4 py-2 text-sm font-medium text-neutral-600 hover:text-neutral-900 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={applyAiCode}
-                disabled={isAnalyzing || !aiGeneratedCode}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg text-sm font-medium transition-colors shadow-sm flex items-center gap-2"
-              >
-                <Check className="w-4 h-4" />
-                Apply to Canvas
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -24,8 +24,12 @@
   .mermaid-diagram-container svg .node, 
   .mermaid-diagram-container svg .actor,
   .mermaid-diagram-container svg .entityBox,
+  .mermaid-diagram-container svg .entityLabel,
   .mermaid-diagram-container svg g[id^="classId"],
-  .mermaid-diagram-container svg .stateGroup {
+  .mermaid-diagram-container svg .stateGroup,
+  .mermaid-diagram-container svg .nodeLabel,
+  .mermaid-diagram-container svg g.class,
+  .mermaid-diagram-container svg g[id^="flowchart-"] {
     cursor: pointer;
     transition: filter 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   }
@@ -33,8 +37,12 @@
   .mermaid-diagram-container svg .node:hover,
   .mermaid-diagram-container svg .actor:hover,
   .mermaid-diagram-container svg .entityBox:hover,
+  .mermaid-diagram-container svg .entityLabel:hover,
   .mermaid-diagram-container svg g[id^="classId"]:hover,
-  .mermaid-diagram-container svg .stateGroup:hover {
+  .mermaid-diagram-container svg .stateGroup:hover,
+  .mermaid-diagram-container svg .nodeLabel:hover,
+  .mermaid-diagram-container svg g.class:hover,
+  .mermaid-diagram-container svg g[id^="flowchart-"]:hover {
     filter: drop-shadow(0 0 8px rgba(79, 70, 229, 0.3)) brightness(1.05);
   }
 
