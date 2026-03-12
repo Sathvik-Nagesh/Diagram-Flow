@@ -530,8 +530,12 @@ export default function App() {
       canvas.height = height * scale;
 
       if (ctx) {
-        ctx.fillStyle = 'white';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (format === 'jpeg') {
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        } else {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
         ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0, width, height);
 
