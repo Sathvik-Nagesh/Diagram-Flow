@@ -144,6 +144,8 @@ export default function App() {
   const [theme, setTheme] = useState('default');
   const [activeTemplate, setActiveTemplate] = useState('ER Diagram');
   const [mermaidErrors, setMermaidErrors] = useState<{ line?: number, message: string, blockIndex?: number }[]>([]);
+  const [editingNode, setEditingNode] = useState<{ id: string, text: string, x: number, y: number } | null>(null);
+  const [editValue, setEditValue] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -270,7 +272,7 @@ export default function App() {
         try {
           // Validate syntax first
           await mermaid.parse(block.content);
-          
+
           const id = `mermaid-${Date.now()}-${i}`;
           const { svg } = await mermaid.render(id, block.content);
           combinedSvg += `<div class="mermaid-diagram-container mb-12 last:mb-0 flex flex-col items-center">
@@ -279,7 +281,7 @@ export default function App() {
           </div>`;
         } catch (err: any) {
           console.error(`Error rendering diagram ${i + 1}:`, err);
-          
+
           // Extract line number from error if possible
           let errorLine = undefined;
           if (err.hash && err.hash.line) {
@@ -297,7 +299,7 @@ export default function App() {
           </div>`;
         }
       }
-      
+
       setSvg(combinedSvg);
       setError('');
       setMermaidErrors(errors);
@@ -311,6 +313,76 @@ export default function App() {
       setMermaidErrors([{ message: err.message || 'Syntax error' }]);
     }
   }, []);
+
+  const handleSvgClick = useCallback((e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+
+    // Find the closest group that might represent an editable node
+    const group = target.closest('.node, .actor, .entityBox, .entityLabel, g[id^="classId"], .stateGroup, .nodeLabel');
+
+    if (group) {
+      // Try to find text in various ways (text content, tspan, or nested divs in foreignObject)
+      const textElement = group.querySelector('text, .label, div, span, tspan');
+      if (textElement) {
+        const text = textElement.textContent?.trim() || '';
+        if (!text) return;
+
+        // Use client coordinates for fixed positioning
+        setEditingNode({
+          id: group.id || Math.random().toString(36).substr(2, 9),
+          text: text,
+          x: e.clientX,
+          y: e.clientY
+        });
+        setEditValue(text);
+        e.stopPropagation();
+      }
+    } else if (!target.closest('input, button')) {
+      setEditingNode(null);
+    }
+  }, []);
+
+  const handleUpdateNodeText = useCallback(() => {
+    if (!editingNode || editValue === undefined) return;
+
+    const oldText = editingNode.text;
+    const newText = editValue;
+
+    if (oldText === newText) {
+      setEditingNode(null);
+      return;
+    }
+
+    // Escape special characters for regex
+    const escapedOldText = oldText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    // Look for the text in various contexts: 
+    // 1. Inside brackets/parents: [Text], (Text), {Text}
+    // 2. Behind a colon: "contains" -> "included"
+    // 3. Just as a standalone word/entity name
+
+    let newCode = code;
+
+    // Try contextual replacements first (more specific)
+    const contexts = [
+      { pattern: `([\\[\\(\\{"'])${escapedOldText}([\\]\\)\\}"'])`, replacement: `$1${newText}$2` },
+      { pattern: `(:\\s*)${escapedOldText}(\\b)`, replacement: `$1${newText}$2` },
+      { pattern: `(\\b)${escapedOldText}(\\b)`, replacement: `${newText}` }
+    ];
+
+    for (const ctx of contexts) {
+      const regex = new RegExp(ctx.pattern, 'g');
+      if (regex.test(newCode)) {
+        newCode = newCode.replace(regex, ctx.replacement);
+        break; // Only apply the most specific match
+      }
+    }
+
+    if (newCode !== code) {
+      setCode(newCode);
+    }
+    setEditingNode(null);
+  }, [code, editingNode, editValue]);
 
   useEffect(() => {
     const timeoutId = setTimeout(() => {
@@ -340,7 +412,7 @@ export default function App() {
 
   const exportImage = (format: 'png' | 'jpeg') => {
     if (!svg || !containerRef.current) return;
-    
+
     const svgElement = containerRef.current.querySelector('svg');
     if (!svgElement) return;
 
@@ -365,38 +437,38 @@ export default function App() {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const img = new Image();
-    
+
     // Clone the SVG to modify it for export
     const clonedSvg = svgElement.cloneNode(true) as SVGSVGElement;
     clonedSvg.setAttribute('width', width.toString());
     clonedSvg.setAttribute('height', height.toString());
-    
+
     // Ensure the viewBox is set correctly on the clone
     if (!clonedSvg.getAttribute('viewBox') && width && height) {
       clonedSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     }
-    
+
     // Get SVG data
     let svgData = new XMLSerializer().serializeToString(clonedSvg);
-    
+
     // Remove external resources (like Google Fonts @import) that taint the canvas
     svgData = svgData.replace(/@import\s+url\([^)]+\);?/g, '');
-    
+
     // Convert to data URI
     const url = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
-    
+
     const scale = 4; // 4x for high quality
-    
+
     img.onload = () => {
       canvas.width = width * scale;
       canvas.height = height * scale;
-      
+
       if (ctx) {
         ctx.fillStyle = 'white';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0, width, height);
-        
+
         try {
           const imgUrl = canvas.toDataURL(`image/${format}`, 1.0);
           const a = document.createElement('a');
@@ -417,7 +489,7 @@ export default function App() {
   const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    
+
     setIsAnalyzing(true);
     setShowAiModal(true);
     setAiGeneratedCode('');
@@ -426,13 +498,13 @@ export default function App() {
     try {
       const zip = await JSZip.loadAsync(file);
       const filesToAnalyze: { name: string, content: string }[] = [];
-      
+
       const validExtensions = ['.ts', '.tsx', '.js', '.jsx', '.py', '.java', '.go', '.rb', '.php', '.cs', '.sql', '.prisma', '.json'];
-      
+
       for (const [filename, zipEntry] of Object.entries(zip.files)) {
         if (zipEntry.dir) continue;
         if (filename.includes('node_modules/') || filename.includes('.git/') || filename.includes('dist/') || filename.includes('build/')) continue;
-        
+
         const ext = filename.substring(filename.lastIndexOf('.'));
         if (validExtensions.includes(ext)) {
           const content = await zipEntry.async('string');
@@ -443,7 +515,7 @@ export default function App() {
       setAiStatus(`Analyzing ${filesToAnalyze.length} files...`);
 
       let promptText = "Analyze the following project files and generate a Mermaid.js diagram that best represents its architecture, data models, or flow. Prefer ER Diagrams for database-heavy apps, or Class/Flow diagrams for others. Return ONLY the valid Mermaid code inside a ```mermaid block.\n\n";
-      
+
       let totalLength = 0;
       for (const f of filesToAnalyze) {
         const fileText = `\n--- ${f.name} ---\n${f.content}\n`;
@@ -456,12 +528,12 @@ export default function App() {
       }
 
       setAiStatus('Generating diagram with Gemini AI...');
-      
+
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) {
         throw new Error("GEMINI_API_KEY is not set.");
       }
-      
+
       const ai = new GoogleGenAI({ apiKey });
       const response = await ai.models.generateContent({
         model: "gemini-3.1-pro-preview",
@@ -506,16 +578,16 @@ export default function App() {
           </div>
           <h1 className="text-xl font-semibold text-neutral-900 tracking-tight">DiagramFlow</h1>
         </div>
-        
+
         <div className="flex items-center gap-3">
-          <input 
-            type="file" 
-            accept=".zip" 
-            className="hidden" 
+          <input
+            type="file"
+            accept=".zip"
+            className="hidden"
             ref={fileInputRef}
             onChange={handleZipUpload}
           />
-          <button 
+          <button
             onClick={() => fileInputRef.current?.click()}
             className="flex items-center gap-2 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors"
           >
@@ -525,7 +597,7 @@ export default function App() {
 
           <div className="h-6 w-px bg-neutral-200 mx-1"></div>
 
-          <select 
+          <select
             value={activeTemplate}
             onChange={(e) => {
               setActiveTemplate(e.target.value);
@@ -538,7 +610,7 @@ export default function App() {
             ))}
           </select>
 
-          <select 
+          <select
             value={theme}
             onChange={(e) => setTheme(e.target.value)}
             className="bg-neutral-100 border-none text-sm font-medium text-neutral-700 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
@@ -552,7 +624,7 @@ export default function App() {
 
           <div className="h-6 w-px bg-neutral-200 mx-1"></div>
 
-          <button 
+          <button
             onClick={() => exportImage('jpeg')}
             className="flex items-center gap-2 bg-white border border-neutral-200 hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
             title="Export as JPG"
@@ -561,7 +633,7 @@ export default function App() {
             JPG
           </button>
 
-          <button 
+          <button
             onClick={() => exportImage('png')}
             className="flex items-center gap-2 bg-white border border-neutral-200 hover:bg-neutral-50 text-neutral-700 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
             title="Export as PNG"
@@ -569,8 +641,8 @@ export default function App() {
             <ImageIcon className="w-4 h-4" />
             PNG
           </button>
-          
-          <button 
+
+          <button
             onClick={handleDownloadSVG}
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm"
           >
@@ -589,7 +661,7 @@ export default function App() {
               <FileCode2 className="w-4 h-4" />
               <span className="text-sm font-medium">Mermaid Syntax</span>
             </div>
-            <button 
+            <button
               onClick={handleCopy}
               className="text-neutral-500 hover:text-neutral-700 transition-colors p-1.5 rounded-md hover:bg-neutral-200/50"
               title="Copy code"
@@ -610,7 +682,7 @@ export default function App() {
                 }}
               />
             </div>
-            
+
             {mermaidErrors.length > 0 && (
               <div className="sticky bottom-0 left-0 right-0 bg-red-50 border-t border-red-200 p-4 max-h-48 overflow-auto z-20">
                 <div className="flex items-center gap-2 text-red-700 font-semibold text-xs uppercase tracking-wider mb-2">
@@ -654,21 +726,21 @@ export default function App() {
                 {({ zoomIn, zoomOut, resetTransform }) => (
                   <div className="w-full h-full flex flex-col relative">
                     <div className="absolute top-0 right-0 z-10 flex gap-2">
-                      <button 
+                      <button
                         onClick={() => zoomIn()}
                         className="bg-white/80 backdrop-blur border border-neutral-200 p-2 rounded-lg text-neutral-500 hover:text-neutral-900 shadow-sm transition-all"
                         title="Zoom In"
                       >
                         <ZoomIn className="w-4 h-4" />
                       </button>
-                      <button 
+                      <button
                         onClick={() => zoomOut()}
                         className="bg-white/80 backdrop-blur border border-neutral-200 p-2 rounded-lg text-neutral-500 hover:text-neutral-900 shadow-sm transition-all"
                         title="Zoom Out"
                       >
                         <ZoomOut className="w-4 h-4" />
                       </button>
-                      <button 
+                      <button
                         onClick={() => resetTransform()}
                         className="bg-white/80 backdrop-blur border border-neutral-200 p-2 rounded-lg text-neutral-500 hover:text-neutral-900 shadow-sm transition-all"
                         title="Reset View"
@@ -676,16 +748,52 @@ export default function App() {
                         <Maximize2 className="w-4 h-4" />
                       </button>
                     </div>
-                    
+
                     <div className="flex-1 w-full h-full bg-white rounded-2xl shadow-sm border border-neutral-200 overflow-hidden cursor-grab active:cursor-grabbing">
                       <TransformComponent wrapperClass="!w-full !h-full" contentClass="!w-full !h-full flex items-start justify-center">
-                        <div 
+                        <div
                           ref={containerRef}
-                          className="w-full h-full flex flex-col items-center justify-start p-12"
+                          onClick={handleSvgClick}
+                          className="w-full h-full flex flex-col items-center justify-start p-12 overflow-visible"
                           dangerouslySetInnerHTML={{ __html: svg }}
                         />
                       </TransformComponent>
                     </div>
+
+                    {/* Floating Editor */}
+                    {editingNode && (
+                      <div
+                        className="fixed z-50 bg-white rounded-lg shadow-xl border border-neutral-200 p-2 flex gap-2 animate-in fade-in zoom-in duration-200"
+                        style={{
+                          left: `${editingNode.x}px`,
+                          top: `${editingNode.y}px`,
+                          transform: 'translate(-50%, -120%)'
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleUpdateNodeText();
+                            if (e.key === 'Escape') setEditingNode(null);
+                          }}
+                          className="px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none min-w-[150px]"
+                        />
+                        <button
+                          onClick={handleUpdateNodeText}
+                          className="bg-indigo-600 text-white p-1.5 rounded-md hover:bg-indigo-700 transition-colors"
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => setEditingNode(null)}
+                          className="bg-neutral-100 text-neutral-500 p-1.5 rounded-md hover:bg-neutral-200 transition-colors"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </TransformWrapper>
@@ -705,14 +813,14 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-semibold text-neutral-900">AI Diagram Generator</h2>
               </div>
-              <button 
+              <button
                 onClick={() => setShowAiModal(false)}
                 className="text-neutral-400 hover:text-neutral-600 transition-colors p-1"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <div className="p-6 flex-1 overflow-hidden flex flex-col gap-4">
               <div className="flex items-center gap-3 text-sm font-medium text-neutral-700">
                 {isAnalyzing ? (
@@ -745,13 +853,13 @@ export default function App() {
             </div>
 
             <div className="px-6 py-4 border-t border-neutral-200 bg-neutral-50 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setShowAiModal(false)}
                 className="px-4 py-2 text-sm font-medium text-neutral-600 hover:text-neutral-900 transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={applyAiCode}
                 disabled={isAnalyzing || !aiGeneratedCode}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg text-sm font-medium transition-colors shadow-sm flex items-center gap-2"
