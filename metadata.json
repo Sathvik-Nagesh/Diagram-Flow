@@ -1,0 +1,5 @@
+{
+  "name": "DiagramFlow",
+  "description": "Create ER diagrams, flowcharts, and sequence diagrams from text using Mermaid syntax for presentations and documents.",
+  "requestFramePermissions": []
+}
